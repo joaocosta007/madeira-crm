@@ -1,0 +1,245 @@
+// Schema Prisma — MadeiraCRM
+// Multi-tenant: campo tenantId em todas as tabelas principais
+// Banco: PostgreSQL (Neon.tech)
+
+generator client {
+  provider = "prisma-client-js"
+  engineType = "binary"
+}
+
+datasource db {
+  provider  = "postgresql"
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum Plano {
+  GRATUITO
+  BASICO
+  PRO
+}
+
+enum Perfil {
+  ADMIN
+  VENDEDOR
+}
+
+enum TipoLead {
+  MARCENEIRO
+  CONSTRUTORA
+  PESSOA_FISICA
+  REVENDEDOR
+}
+
+enum OrigemLead {
+  WHATSAPP
+  INDICACAO
+  GOOGLE
+  BALCAO
+  INSTAGRAM
+}
+
+enum EtapaLead {
+  NOVO_CONTATO
+  ORCAMENTO_ENVIADO
+  EM_NEGOCIACAO
+  AGUARDANDO_APROVACAO
+  FECHADO
+  PERDIDO
+}
+
+enum StatusOrcamento {
+  RASCUNHO
+  ENVIADO
+  EM_REVISAO
+  APROVADO
+  RECUSADO
+}
+
+enum TipoInteracao {
+  NOTA
+  LIGACAO
+  WHATSAPP
+  VISITA
+}
+
+enum TipoFollowUp {
+  LIGACAO
+  WHATSAPP
+  VISITA
+}
+
+// ─────────────────────────────────────────────
+// MODELOS
+// ─────────────────────────────────────────────
+
+/// Representa uma madereira (tenant)
+model Tenant {
+  id        String   @id @default(cuid())
+  nome      String
+  slug      String   @unique // usado no subdomínio: slug.madeiracrm.com.br
+  plano     Plano    @default(GRATUITO)
+  criadoEm DateTime @default(now())
+
+  // Configurações do tenant
+  logoUrl          String?
+  cidade           String?
+  diasSemInteracao Int     @default(3) // alerta de inatividade
+
+  // Relacionamentos
+  usuarios   User[]
+  leads      Lead[]
+  orcamentos Orcamento[]
+  interacoes Interacao[]
+  followUps  FollowUp[]
+
+  @@map("tenants")
+}
+
+/// Usuário do sistema (ADMIN ou VENDEDOR)
+model User {
+  id        String   @id @default(cuid())
+  tenantId  String
+  nome      String
+  email     String
+  senhaHash String
+  perfil    Perfil   @default(VENDEDOR)
+  ativo     Boolean  @default(true)
+  criadoEm DateTime @default(now())
+
+  // Relacionamentos
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  leads      Lead[]      @relation("VendedorLeads")
+  interacoes Interacao[]
+  followUps  FollowUp[]
+
+  @@unique([tenantId, email])
+  @@map("users")
+}
+
+/// Lead (cliente potencial ou ativo)
+model Lead {
+  id               String     @id @default(cuid())
+  tenantId         String
+  vendedorId       String
+  nome             String
+  tipo             TipoLead
+  telefone         String?
+  cidade           String?
+  origem           OrigemLead
+  etapa            EtapaLead  @default(NOVO_CONTATO)
+  motivoPerda      String?    // preenchido ao mover para PERDIDO
+  criadoEm         DateTime   @default(now())
+  ultimoContatoEm  DateTime   @default(now())
+
+  // Relacionamentos
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vendedor   User        @relation("VendedorLeads", fields: [vendedorId], references: [id])
+  orcamentos Orcamento[]
+  interacoes Interacao[]
+  followUps  FollowUp[]
+
+  @@index([tenantId, etapa])
+  @@index([tenantId, vendedorId])
+  @@map("leads")
+}
+
+/// Orçamento vinculado a um lead
+model Orcamento {
+  id                String          @id @default(cuid())
+  leadId            String
+  tenantId          String
+  numero            Int
+  status            StatusOrcamento @default(RASCUNHO)
+  valorTotal        Decimal         @default(0) @db.Decimal(12, 2)
+  prazoValidade     DateTime?
+  condicaoPagamento String?
+  observacoes       String?
+  criadoEm         DateTime        @default(now())
+  atualizadoEm     DateTime        @updatedAt
+
+  // Relacionamentos
+  lead   Lead            @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  tenant Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  itens  ItemOrcamento[]
+
+  // Número único por tenant
+  @@unique([tenantId, numero])
+  @@index([leadId])
+  @@map("orcamentos")
+}
+
+/// Item de linha dentro de um orçamento
+model ItemOrcamento {
+  id            String   @id @default(cuid())
+  orcamentoId   String
+  descricao     String
+  especie       String?  // ex: Pinus, Eucalipto, Cedro
+  volume        Decimal  @db.Decimal(10, 4)
+  unidade       String   // ex: m³, m², peça, dúzia
+  valorUnitario Decimal  @db.Decimal(12, 2)
+  valorTotal    Decimal  @db.Decimal(12, 2)
+
+  // Relacionamentos
+  orcamento Orcamento @relation(fields: [orcamentoId], references: [id], onDelete: Cascade)
+
+  @@index([orcamentoId])
+  @@map("itens_orcamento")
+}
+
+/// Interação registrada na timeline do lead
+model Interacao {
+  id         String        @id @default(cuid())
+  leadId     String
+  tenantId   String
+  vendedorId String
+  tipo       TipoInteracao
+  conteudo   String
+  criadoEm  DateTime      @default(now())
+
+  // Relacionamentos
+  lead     Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vendedor User   @relation(fields: [vendedorId], references: [id])
+
+  @@index([leadId, criadoEm])
+  @@map("interacoes")
+}
+
+/// Follow-up agendado para um lead
+model FollowUp {
+  id         String       @id @default(cuid())
+  leadId     String
+  tenantId   String
+  vendedorId String
+  tipo       TipoFollowUp
+  dataHora   DateTime
+  nota       String?
+  concluido  Boolean      @default(false)
+  criadoEm  DateTime     @default(now())
+
+  // Relacionamentos
+  lead     Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vendedor User   @relation(fields: [vendedorId], references: [id])
+
+  @@index([tenantId, dataHora])
+  @@index([vendedorId, concluido])
+  @@map("follow_ups")
+}
+
+/// Template de mensagem para WhatsApp
+model TemplateWhatsApp {
+  id       String @id @default(cuid())
+  tenantId String
+  nome     String
+  mensagem String // suporta: {nome}, {orcamento}, {valor}, {validade}
+
+  criadoEm    DateTime @default(now())
+  atualizadoEm DateTime @updatedAt
+
+  @@index([tenantId])
+  @@map("templates_whatsapp")
+}
